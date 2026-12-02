@@ -854,3 +854,21 @@ svg.flg { width: 20px; height: 13.3px; border-radius: 2.5px; box-shadow: 0 0 0 1
 
 /* arcing card flights (draws, discards, bots) */
 .flying.arc { translate: -50% -50%; transition: none; }
+
+/* ---- sound stickers (premium reactions; free in the demo) ---- */
+.stickers { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+.sticker-card { position: relative; width: 124px; padding: 12px 8px 10px; border-radius: 18px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--accent) 22%, var(--surface-2)), var(--surface));
+  border: 1.5px solid color-mix(in srgb, var(--accent) 60%, transparent); box-shadow: 0 6px 18px rgba(0, 0, 0, .3); color: var(--text); }
+.sticker-card:active { transform: scale(.96); }
+.sticker-card img { width: 96px; height: 94px; object-fit: contain; filter: drop-shadow(0 4px 8px rgba(0, 0, 0, .45)); }
+.sticker-card .stk-name { font-weight: 700; font-size: 14px; }
+.sticker-card .stk-price { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 700; color: var(--success); white-space: nowrap; }
+.sticker-card .stk-price s { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-weight: 600; }
+.sticker-card .stk-price svg { width: 11px; height: 11px; }
+.sticker-card .stk-badge { position: absolute; top: -9px; inset-inline-start: 10px; font-size: 9.5px; font-weight: 800; background: linear-gradient(180deg, var(--accent-2), var(--accent)); color: var(--accent-ink); border-radius: 6px; padding: 1px 7px; }
+.sticker-card .stk-snd { position: absolute; top: 7px; inset-inline-end: 9px; font-size: 12px; opacity: .85; }
+.sticker-pop { position: absolute; z-index: 110; pointer-events: none; translate: -50% -50%; display: flex; flex-direction: column; align-items: center; }
+.sticker-pop img { width: 100%; height: auto; transform-origin: 50% 92%; filter: drop-shadow(0 14px 22px rgba(0, 0, 0, .55)); animation: stkTalk .38s ease-in-out infinite alternate; }
+.sticker-pop .who { margin-top: -10px; position: relative; font-size: 12px; font-weight: 700; background: rgba(0, 0, 0, .62); color: #fff; padding: 2px 12px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .15); }
+@keyframes stkTalk { from { transform: rotate(-2deg) scale(1); } to { transform: rotate(2deg) scale(1.03); } }

@@ -974,13 +974,66 @@
   }
 
   /* --------------- chat / voice / leave --------------- */
+  /* Sound stickers: a paid item in the real app (price shown struck through), free in the demo. */
+  const STICKERS = { genius: { img: 'assets/reactions/genius.png', snd: 'assets/reactions/genius.wav', price: 150 } };
+  let stickerAudio = null;
+  function stickerCards() {
+    return Object.entries(STICKERS).map(([k, s]) => `
+      <button class="sticker-card" data-stk="${k}">
+        <span class="stk-badge">${t('stk_premium')}</span><span class="stk-snd">🔊</span>
+        <img src="${s.img}" alt="">
+        <span class="stk-name">${t('stk_' + k)}</span>
+        <span class="stk-price"><s>${Icon.coin}${s.price}</s>${t('demo_free')}</span>
+      </button>`).join('');
+  }
+  function showSticker(key, p) {
+    const s = STICKERS[key];
+    const board = $('#board');
+    if (!s || !board || !alive) return;
+    const dev = document.getElementById('device');
+    document.querySelectorAll('.sticker-pop').forEach((n) => n.remove());
+    if (stickerAudio) { try { stickerAudio.pause(); } catch (e) { /* ignore */ } }
+    const audio = new Audio(s.snd);
+    stickerAudio = audio;
+    audio.play().catch(() => {});
+    const b = rectIn(board);
+    const br = board.getBoundingClientRect();
+    const size = Math.round(Math.min(br.height * 0.8, br.width * 0.42, 300));
+    const from = rectIn(p.id === 0 ? $('#handWrap') : $('#seat-' + p.id));
+    const el = document.createElement('div');
+    el.className = 'sticker-pop';
+    el.style.left = b.x + 'px'; el.style.top = b.y + 'px'; el.style.width = size + 'px';
+    el.innerHTML = `<img src="${s.img}" alt=""><span class="who">${p.name}</span>`;
+    dev.appendChild(el);
+    vibrate(20);
+    const ms = Math.min(6500, Math.max(2600, ((audio.duration || 5.1) * 1000) + 300));
+    const dx = from.x - b.x, dy = from.y - b.y;
+    const hold = 'translate(0,0) scale(1) rotate(0deg)';
+    const anim = el.animate ? el.animate([
+      { transform: `translate(${dx}px,${dy}px) scale(.2) rotate(-14deg)`, opacity: 0, offset: 0 },
+      { transform: 'translate(0,0) scale(1.12) rotate(4deg)', opacity: 1, offset: 0.06 },
+      { transform: 'translate(0,0) scale(.96) rotate(-2deg)', opacity: 1, offset: 0.09 },
+      { transform: hold, opacity: 1, offset: 0.12 },
+      { transform: hold, opacity: 1, offset: 0.93 },
+      { transform: 'translate(0,-14px) scale(.82) rotate(0deg)', opacity: 0, offset: 1 },
+    ], { duration: ms, easing: 'ease-out', fill: 'forwards' }) : null;
+    const done = () => el.remove();
+    if (anim) anim.finished.then(done, done);
+    setTimeout(done, ms + 200);
+  }
+
   function openChat() {
     const gold = state.tier === 'gold';
     const emotes = ['😂', '🔥', '👏', '😎', '🤔', '😤', '🫡', '❤️'];
-    sheet(`<h2>${t('emotes_title')}</h2>
+    sheet(`<h2>${t('stickers_title')}</h2>
+      <div class="stickers">${stickerCards()}</div>
+      <h2 style="font-size:22px">${t('emotes_title')}</h2>
       <div class="reactions">${emotes.map((e) => `<button data-emo="${e}">${e}<span class="cost">${gold ? t('free_gold') : t('emote_cost', { n: 5 })}</span></button>`).join('')}</div>
       <h2 style="font-size:22px">${t('quick_chat')}</h2>
       <div class="phrases">${t('phrases').map((ph) => `<button data-ph="${ph}">${ph}</button>`).join('')}</div>`);
+    document.querySelectorAll('#overlay [data-stk]').forEach((b) => b.addEventListener('click', () => {
+      App.closeOverlay(); showSticker(b.dataset.stk, me());
+    }));
     document.querySelectorAll('#overlay [data-emo]').forEach((b) => b.addEventListener('click', () => {
       if (!gold) { if (state.tokens < 5) { toast(t('not_enough'), 'warn'); return; } state.tokens -= 5; persist(); }
       App.closeOverlay(); floatEmoji($('#handWrap'), b.dataset.emo);
