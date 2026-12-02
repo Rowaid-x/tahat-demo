@@ -327,7 +327,7 @@
     const cards = G.dealt ? p.hand.filter((c) => !stagedIds.has(c.id)) : [];
     const hand = $('#hand');
     hand.classList.toggle('many', cards.length > 13);
-    hand.innerHTML = cards.map((c) => H(c, { cls: `${G.selected.has(c.id) ? 'sel' : ''} ${G.newIds.has(c.id) ? 'new' : ''}` })).join('');
+    hand.innerHTML = cards.map((c) => H(c, { cls: `${G.selected.has(c.id) ? 'sel' : ''} ${G.newIds.has(c.id) ? 'new' : ''} ${dragIds && dragIds.has(c.id) ? 'gone' : ''}` })).join('');
     G.newIds.clear();
     fitHand(hand, cards.length);
   }
@@ -343,28 +343,115 @@
   }
 
   /* --------------- drag & drop: tap to select, drag to throw / meld / add / rearrange --------------- */
+  /* The dragged card lifts out of the hand, follows the finger with a little inertia and tilt,
+     and then lands where it was dropped (pile, meld, new slot) or glides back if the move isn't allowed. */
+  let dragIds = null; // cards currently lifted out of the hand (kept hidden across repaints)
+
+  const rectOf = (els) => {
+    const list = (Array.isArray(els) ? els : [els]).filter(Boolean).map((n) => n.getBoundingClientRect()).filter((r) => r.width);
+    if (!list.length) return null;
+    const l = Math.min(...list.map((r) => r.left)), t = Math.min(...list.map((r) => r.top));
+    const rr = Math.max(...list.map((r) => r.right)), b = Math.max(...list.map((r) => r.bottom));
+    return { left: l, top: t, width: rr - l, height: b - t };
+  };
+
+  /* Animate the ghost itself onto a target rect, then remove it. */
+  function landGhost(g, r, { ms = 240, scale = 1, fade = false } = {}) {
+    return new Promise((res) => {
+      if (!g) return res();
+      if (!r || !alive) { g.remove(); return res(); }
+      const d = document.getElementById('device').getBoundingClientRect();
+      const ease = 'cubic-bezier(.2,.9,.3,1)';
+      g.style.transition = `left ${ms}ms ${ease}, top ${ms}ms ${ease}, transform ${ms}ms ${ease}, opacity ${ms}ms ease-in`;
+      g.getBoundingClientRect();
+      g.style.left = (r.left - d.left + r.width / 2) + 'px';
+      g.style.top = (r.top - d.top + r.height / 2) + 'px';
+      g.style.transform = `translate(-50%,-50%) rotate(0deg) scale(${scale})`;
+      if (fade) g.style.opacity = '0';
+      setTimeout(() => { g.remove(); res(); }, ms + 20);
+    });
+  }
+
+  /* Re-render the hand and let every card slide from where it was to where it is now. */
+  function flipHand(fn) {
+    const before = new Map();
+    const h1 = $('#hand');
+    if (h1) h1.querySelectorAll('.card').forEach((n) => { const r = n.getBoundingClientRect(); if (r.width) before.set(n.dataset.id, r.left); });
+    fn();
+    const h2 = $('#hand');
+    if (!h2 || !h2.animate) return;
+    h2.querySelectorAll('.card').forEach((n) => {
+      const x0 = before.get(n.dataset.id);
+      if (x0 == null) return;
+      const dx = x0 - n.getBoundingClientRect().left;
+      if (Math.abs(dx) > 1) n.animate([{ translate: `${dx}px 0` }, { translate: '0 0' }], { duration: 280, easing: 'cubic-bezier(.2,.9,.3,1)' });
+    });
+  }
+
   function setupDrag() {
     const hand = $('#hand');
     const device = document.getElementById('device');
     let drag = null;
     let hover = null;
+    const devPt = (x, y) => { const d = device.getBoundingClientRect(); return { x: x - d.left, y: y - d.top }; };
+    const handEls = () => [...$('#hand').querySelectorAll('.card')];
 
     const onDown = (e) => {
       const el = e.target.closest('.card');
-      if (!el || !alive || (e.button !== undefined && e.button !== 0)) return;
-      drag = { id: +el.dataset.id, x0: e.clientX, y0: e.clientY, moved: false, pid: e.pointerId };
+      if (!el || !alive || drag || (e.button !== undefined && e.button !== 0)) return;
+      drag = { id: +el.dataset.id, el, x0: e.clientX, y0: e.clientY, moved: false, pid: e.pointerId };
     };
 
-    function startDrag() {
+    function startDrag(e) {
       drag.moved = true;
       drag.ids = G.selected.has(drag.id) ? me().hand.filter((c) => G.selected.has(c.id)).map((c) => c.id) : [drag.id];
       const cards = me().hand.filter((c) => drag.ids.includes(c.id));
+      const r = drag.el.getBoundingClientRect();
       const g = document.createElement('div');
       g.className = 'drag-ghost';
+      g.style.setProperty('--gw', drag.el.offsetWidth + 'px');
       g.innerHTML = cards.map((c) => H(c)).join('');
       device.appendChild(g);
       drag.ghost = g;
-      drag.ids.forEach((id) => { const n = hand.querySelector(`[data-id="${id}"]`); if (n) n.classList.add('dragging'); });
+      // start exactly on top of the card (no jump), then ease it up so the finger doesn't hide it
+      const c0 = devPt(r.left + r.width / 2, r.top + r.height / 2), p0 = devPt(drag.x0, drag.y0);
+      drag.off = { x: c0.x - p0.x, y: c0.y - p0.y };
+      drag.offTo = { x: 0, y: -r.height * 0.3 };
+      drag.pos = { ...c0 };
+      drag.ptr = devPt(e.clientX, e.clientY);
+      drag.tilt = 0; drag.lift = 1; drag.over = false;
+      placeGhost();
+      // lift the cards out of the hand; the rest close the gap
+      dragIds = new Set(drag.ids);
+      $('#hand').classList.add('drag-on');
+      flipHand(() => handEls().forEach((n) => { if (dragIds.has(+n.dataset.id)) n.classList.add('gone'); }));
+      drag.slots = handEls().filter((n) => !dragIds.has(+n.dataset.id)).map((n) => ({
+        id: +n.dataset.id, left: n.offsetParent.getBoundingClientRect().left + n.offsetLeft, w: n.offsetWidth,
+      }));
+      drag.gap = (drag.slots[0] ? drag.slots[0].w : 50) * 0.42;
+      vibrate(8);
+      drag.raf = requestAnimationFrame(tick);
+    }
+
+    function placeGhost() {
+      const g = drag.ghost;
+      g.style.left = drag.pos.x + 'px';
+      g.style.top = drag.pos.y + 'px';
+      g.style.transform = `translate(-50%,-50%) rotate(${drag.tilt.toFixed(2)}deg) scale(${drag.lift.toFixed(3)})`;
+    }
+
+    function tick() {
+      if (!drag || !drag.ghost) return;
+      drag.off.x += (drag.offTo.x - drag.off.x) * 0.2;
+      drag.off.y += (drag.offTo.y - drag.off.y) * 0.2;
+      const tx = drag.ptr.x + drag.off.x, ty = drag.ptr.y + drag.off.y;
+      const vx = (tx - drag.pos.x) * 0.45;
+      drag.pos.x += vx;
+      drag.pos.y += (ty - drag.pos.y) * 0.45;
+      drag.tilt += (Math.max(-16, Math.min(16, vx * 0.9)) - drag.tilt) * 0.25;
+      drag.lift += ((drag.over ? 0.94 : 1.12) - drag.lift) * 0.22;
+      placeGhost();
+      drag.raf = requestAnimationFrame(tick);
     }
 
     function targetAt(x, y) {
@@ -387,69 +474,122 @@
       if (hover) hover.classList.add('drop-hover');
     }
 
+    /* id of the card the dragged cards would go in front of (null = at the end) */
+    function insertBefore(x, d = drag) {
+      const s = d.slots;
+      const step = s.length > 1 ? s[1].left - s[0].left : (s[0] ? s[0].w : 40);
+      for (let i = 0; i < s.length; i++) {
+        const vis = i === s.length - 1 ? s[i].w : step;
+        if (x < s[i].left + vis / 2) return s[i].id;
+      }
+      return null;
+    }
+
+    function openGap(x) {
+      const before = x == null ? undefined : insertBefore(x);
+      const idx = before === undefined ? -1 : before === null ? drag.slots.length : drag.slots.findIndex((s) => s.id === before);
+      handEls().forEach((n) => {
+        const i = drag.slots.findIndex((s) => s.id === +n.dataset.id);
+        if (i < 0) return;
+        n.style.translate = idx < 0 ? '' : `${i < idx ? -drag.gap / 2 : drag.gap / 2}px 0`;
+      });
+    }
+
     const onMove = (e) => {
       if (!drag || e.pointerId !== drag.pid) return;
       if (!drag.moved) {
         if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 8) return;
-        startDrag();
+        startDrag(e);
       }
       e.preventDefault();
-      const d = device.getBoundingClientRect();
-      drag.ghost.style.left = (e.clientX - d.left) + 'px';
-      drag.ghost.style.top = (e.clientY - d.top) + 'px';
-      setHover(targetAt(e.clientX, e.clientY));
+      drag.ptr = devPt(e.clientX, e.clientY);
+      const tg = targetAt(e.clientX, e.clientY);
+      setHover(tg);
+      drag.over = !!(tg && tg.kind !== 'hand' && myPlayPhase());
+      openGap(tg && tg.kind === 'hand' ? e.clientX : null);
     };
 
-    function finish() {
+    function release() {
       if (hover) hover.classList.remove('drop-hover');
       hover = null;
-      if (drag && drag.ghost) drag.ghost.remove();
+      dragIds = null;
+      const h = $('#hand');
+      if (h) h.classList.remove('drag-on');
     }
 
-    const onUp = (e) => {
-      if (!drag || e.pointerId !== drag.pid) return;
-      const d = drag;
-      const tg = d.moved ? targetAt(e.clientX, e.clientY) : null;
-      finish();
-      drag = null;
-      if (!d.moved) return toggleCard(d.id);
-      if (!tg) return paint();
-      if (tg.kind === 'hand') return reorder(d.ids, e.clientX);
-      if (!myPlayPhase()) return paint();
-      G.selected = new Set(d.ids);
-      if (tg.kind === 'discard') {
-        if (d.ids.length === 1) humanDiscard(); else { toast(t('pick_one')); paint(); }
-      } else if (tg.kind === 'meld') humanAdd(tg.el.dataset.meld);
-      else humanMeld();
+    /* Put the cards back in the hand (new order or old) and fly the ghost into their slots. */
+    async function settleInHand(d) {
+      flipHand(paint);
+      const els = d.ids.map((id) => $(`#hand [data-id="${id}"]`)).filter(Boolean);
+      els.forEach((n) => (n.style.opacity = '0'));
+      await landGhost(d.ghost, rectOf(els), { ms: 230 });
+      els.forEach((n) => (n.style.opacity = ''));
+    }
+
+    const meldScale = (g) => {
+      const m = $('#usMelds .card') || $('#themMelds .card');
+      const gw = g.querySelector('.card').offsetWidth || 1;
+      return m ? m.offsetWidth / gw : 0.6;
     };
 
-    const onCancel = () => { finish(); drag = null; paint(); };
+    const onUp = async (e) => {
+      if (!drag || e.pointerId !== drag.pid) return;
+      const d = drag;
+      drag = null;
+      if (!d.moved) return toggleCard(d.id);
+      cancelAnimationFrame(d.raf);
+      const tg = targetAt(e.clientX, e.clientY);
+      const before = tg && tg.kind === 'hand' ? insertBefore(e.clientX, d) : undefined;
+      release();
+      if (tg && tg.kind === 'hand') {
+        const p = me();
+        const moving = p.hand.filter((c) => d.ids.includes(c.id));
+        const rest = p.hand.filter((c) => !d.ids.includes(c.id));
+        const idx = before == null ? rest.length : rest.findIndex((c) => c.id === before);
+        p.hand = [...rest.slice(0, idx), ...moving, ...rest.slice(idx)];
+        return settleInHand(d);
+      }
+      if (!tg || !myPlayPhase()) return settleInHand(d);
+      G.selected = new Set(d.ids);
+      let ok = false;
+      if (tg.kind === 'discard') {
+        if (d.ids.length === 1) ok = await humanDiscard(d.ghost);
+        else toast(t('pick_one'));
+      } else if (tg.kind === 'meld') {
+        const id = tg.el.dataset.meld;
+        const sc = meldScale(d.ghost);
+        ok = humanAdd(id);
+        if (ok) await landGhost(d.ghost, rectOf($(`#usMelds [data-meld="${id}"]`)), { fade: true, scale: sc });
+      } else {
+        const sc = meldScale(d.ghost);
+        ok = await humanMeld();
+        if (ok) {
+          const all = root ? root.querySelectorAll('#usMelds .meld') : [];
+          await landGhost(d.ghost, rectOf(all[all.length - 1]), { fade: true, scale: sc });
+        }
+      }
+      if (!ok) settleInHand(d);
+    };
+
+    const onCancel = () => {
+      if (!drag) return;
+      const d = drag;
+      drag = null;
+      if (d.moved) { cancelAnimationFrame(d.raf); release(); settleInHand(d); }
+    };
 
     hand.addEventListener('pointerdown', onDown);
     window.addEventListener('pointermove', onMove, { passive: false });
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     return () => {
-      finish();
+      if (drag && drag.ghost) { cancelAnimationFrame(drag.raf); drag.ghost.remove(); }
+      drag = null;
+      release();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
     };
-  }
-
-  function reorder(ids, x) {
-    const p = me();
-    const moving = p.hand.filter((c) => ids.includes(c.id));
-    const rest = p.hand.filter((c) => !ids.includes(c.id));
-    const step = parseFloat($('#hand').style.getPropertyValue('--step')) || 29;
-    let idx = rest.length;
-    const els = [...$('#hand').querySelectorAll('.card')].filter((n) => !ids.includes(+n.dataset.id));
-    for (const n of els) {
-      const r = n.getBoundingClientRect();
-      if (x < r.left + Math.min(r.width, step) / 2) { idx = rest.findIndex((c) => c.id === +n.dataset.id); break; }
-    }
-    p.hand = [...rest.slice(0, idx), ...moving, ...rest.slice(idx)];
-    paint();
   }
 
   const selectedCards = () => me().hand.filter((c) => G.selected.has(c.id));
@@ -465,16 +605,32 @@
     const dev = document.getElementById('device');
     const a = rectIn(fromEl), b = rectIn(toEl);
     const f = document.createElement('div');
-    f.className = 'flying';
+    f.className = 'flying arc';
     f.innerHTML = html;
     f.style.left = a.x + 'px'; f.style.top = a.y + 'px';
-    f.style.transform = 'translate(-50%,-50%) scale(.9)';
-    f.style.transitionDuration = ms + 'ms';
     dev.appendChild(f);
-    f.getBoundingClientRect();
-    f.style.transform = `translate(calc(-50% + ${b.x - a.x}px), calc(-50% + ${b.y - a.y}px)) scale(1) rotate(${Math.random() * 16 - 8}deg)`;
-    await sleep(ms);
+    // a short arc: the card lifts a little mid-flight and settles with a slight turn
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const lift = Math.min(36, Math.hypot(dx, dy) * 0.16);
+    const rot = Math.random() * 12 - 6;
+    if (f.animate) {
+      const anim = f.animate([
+        { transform: 'translate(0,0) scale(.92) rotate(0deg)' },
+        { transform: `translate(${dx * 0.55}px, ${dy * 0.55 - lift}px) scale(1.07) rotate(${rot * 0.6}deg)`, offset: 0.55 },
+        { transform: `translate(${dx}px, ${dy}px) scale(1) rotate(${rot}deg)` },
+      ], { duration: ms, easing: 'cubic-bezier(.35,.6,.3,1)', fill: 'forwards' });
+      await Promise.race([anim.finished.catch(() => {}), sleep(ms + 80)]);
+    } else await sleep(ms);
     f.remove();
+  }
+  function discardSlot() {
+    const pile = $('#discard');
+    if (!pile) return null;
+    const cards = pile.querySelectorAll('.card');
+    const last = cards[cards.length - 1];
+    const r = (last || pile.querySelector('.empty') || pile).getBoundingClientRect();
+    if (!last || cards.length >= 3) return r;
+    return { left: r.left + r.width * 0.34, top: r.top, width: r.width, height: r.height };
   }
   function bubble(p, text) {
     const s = $('#seat-' + p.id);
@@ -535,13 +691,13 @@
   }
 
   async function humanMeld() {
-    if (!myPlayPhase()) return;
+    if (!myPlayPhase()) return false;
     const p = me(); const tm = teamOf(p);
     const sel = selectedCards();
     const groups = [...G.staged];
     if (sel.length) groups.push(sel);
-    if (!groups.length) return;
-    for (const g of groups) if (!C.analyze(g)) { toast(t('invalid_meld'), 'warn'); vibrate(30); return; }
+    if (!groups.length) return false;
+    for (const g of groups) if (!C.analyze(g)) { toast(t('invalid_meld'), 'warn'); vibrate(30); return false; }
     const all = groups.flat();
     if (needOpen(tm)) {
       const tot = all.reduce((s, c) => s + C.points(c, G.mode), 0);
@@ -552,53 +708,60 @@
           <p>${t('open_total', { n: tot, m: tm.minOpen - 20 })}<br>${t('miscount', { n: tm.minOpen })}</p>
           <div class="actions"><button class="btn btn-gold btn-block" data-close>OK</button></div>`);
         paint();
-        return;
+        return false;
       }
     }
     const remaining = p.hand.length - all.length;
     const willBuraco = groups.some((g) => g.length >= 7);
-    if (!canLeave(p, remaining, willBuraco)) { toast(t(blockReason(p, remaining, willBuraco)), 'warn'); vibrate(30); return; }
+    if (!canLeave(p, remaining, willBuraco)) { toast(t(blockReason(p, remaining, willBuraco)), 'warn'); vibrate(30); return false; }
     groups.forEach((g) => commitMeld(p, g));
     G.staged = []; G.selected.clear(); vibrate(15);
-    if (p.hand.length === 0) return afterEmptyByMeld(p);
+    if (p.hand.length === 0) { afterEmptyByMeld(p); return true; }
     paint();
+    return true;
   }
 
   function humanAdd(meldId) {
-    if (!myPlayPhase() || !G.selected.size) return;
+    if (!myPlayPhase() || !G.selected.size) return false;
     const p = me(); const tm = teamOf(p);
     const meld = tm.melds.find((m) => m.id === meldId);
     const sel = selectedCards();
-    if (!meld || !C.extend(meld, sel)) { toast(t('invalid_meld'), 'warn'); return; }
+    if (!meld || !C.extend(meld, sel)) { toast(t('invalid_meld'), 'warn'); return false; }
     const remaining = p.hand.length - sel.length;
     const willBuraco = meld.cards.length + sel.length >= 7;
-    if (!canLeave(p, remaining, willBuraco)) { toast(t(blockReason(p, remaining, willBuraco)), 'warn'); vibrate(30); return; }
+    if (!canLeave(p, remaining, willBuraco)) { toast(t(blockReason(p, remaining, willBuraco)), 'warn'); vibrate(30); return false; }
     addToMeld(p, meld, sel);
     G.selected.clear();
-    if (p.hand.length === 0) return afterEmptyByMeld(p);
+    if (p.hand.length === 0) { afterEmptyByMeld(p); return true; }
     paint();
+    return true;
   }
 
-  async function humanDiscard() {
-    if (!myPlayPhase()) return;
+  async function humanDiscard(ghost) {
+    if (!myPlayPhase()) return false;
     const sel = selectedCards();
-    if (sel.length !== 1) { toast(t('pick_one')); return; }
+    if (sel.length !== 1) { toast(t('pick_one')); return false; }
     const p = me(); const c = sel[0];
-    if (c.id === G.lockId && p.hand.length > 1) { toast(t('same_card'), 'warn'); return; }
+    if (c.id === G.lockId && p.hand.length > 1) { toast(t('same_card'), 'warn'); return false; }
     if (G.staged.length) { G.staged = []; }
     let outcome = null;
     if (p.hand.length === 1) {
       outcome = canEmptyByDiscard(p, c);
-      if (!outcome) { toast(t(blockReason(p, 1, false, c)), 'warn'); vibrate(30); return; }
+      if (!outcome) { toast(t(blockReason(p, 1, false, c)), 'warn'); vibrate(30); return false; }
     }
     G.phase = 'busy';
     const cardEl = root.querySelector(`#hand [data-id="${c.id}"]`);
     removeFromHand(p, [c]); G.selected.clear();
-    await fly(cardEl || $('#handWrap'), $('#discard'), H(c), 300);
+    if (ghost) {
+      const ref = $('#discard .card') || $('#stock .card');
+      const gw = ghost.querySelector('.card').offsetWidth || 1;
+      await landGhost(ghost, discardSlot(), { ms: 260, scale: ref ? ref.offsetWidth / gw : 0.85 });
+    } else await fly(cardEl || $('#handWrap'), $('#discard'), H(c), 300);
     G.discard.push(c); vibrate(25);
-    if (outcome === 'close') { paint(); return closeRound(p); }
+    if (outcome === 'close') { paint(); closeRound(p); return true; }
     if (outcome === 'pozo') { takePozo(p); toast(t('took_pozo_next'), 'good'); }
     endTurn();
+    return true;
   }
 
   function afterEmptyByMeld(p) {
@@ -962,7 +1125,7 @@
           const b = e.target.closest('button'); if (!b) return;
           if (b.id === 'bMeld') humanMeld(); else if (b.id === 'bDiscard') humanDiscard(); else if (b.id === 'bStage') stage();
         });
-        $('#bSort').addEventListener('click', () => { if (!G.dealt) return; sortHand(me()); paint(); toast(t('sorted')); });
+        $('#bSort').addEventListener('click', () => { if (!G.dealt) return; sortHand(me()); flipHand(paint); toast(t('sorted')); });
         const checkOrient = () => {
           const framed = matchMedia('(min-width: 1000px) and (min-height: 760px) and (hover: hover)').matches;
           const g = $('.game');
